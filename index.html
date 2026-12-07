@@ -34,7 +34,7 @@
     }
 
     * { box-sizing:border-box; }
-    html { scroll-behavior:smooth; overflow-x:clip; }
+    html { scroll-behavior:smooth; overflow-x:clip; scroll-padding-top:calc(var(--header-offset, 73px) + 16px); }
     body {
       margin:0;
       font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
@@ -47,7 +47,7 @@
     a { color:inherit; text-decoration:none; }
     button,input,select,textarea { font:inherit; }
     img,svg { max-width:100%; display:block; }
-    section { padding:clamp(54px,7vw,92px) 0; scroll-margin-top:86px; }
+    section { padding:clamp(54px,7vw,92px) 0; }
     .container { width:min(var(--container),100%); margin:0 auto; padding:0 var(--pad); }
 
     .site-header {
@@ -591,6 +591,7 @@
     .qa-panel button { width:100%; min-height:44px; border:0; border-radius:14px; color:#fff; background:#111114; font-weight:760; cursor:pointer; }
     .reveal { opacity:0; transform:translateY(18px); transition:opacity .65s cubic-bezier(.2,.8,.2,1), transform .65s cubic-bezier(.2,.8,.2,1); }
     .reveal.visible { opacity:1; transform:none; }
+    .lead-card.reveal { transform:none; }
 
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior:auto; }
@@ -604,7 +605,7 @@
       .proof-card { min-height:auto; }
     }
     @media (max-width:780px) {
-      :root { --header-h:auto; --pad:18px; }
+      :root { --header-h:auto; --pad:18px; --header-offset:123px; }
       .site-header { padding: 12px 0; border-bottom: none; }
       .nav { flex-wrap:wrap; justify-content:center; gap:12px; }
       .brand { margin-bottom: 2px; }
@@ -913,6 +914,26 @@
     if (!window.location.hash) {
       window.scrollTo(0, 0);
     }
+
+    // Anchor links (e.g. "Free consultation" -> #lead) stop just below the sticky header,
+    // whatever its height on this screen.
+    (function () {
+      const header = document.querySelector(".site-header");
+      if (!header) return;
+      const root = document.documentElement;
+      const sync = function () {
+        root.style.setProperty("--header-offset", Math.ceil(header.getBoundingClientRect().height) + "px");
+      };
+      sync();
+      window.addEventListener("resize", sync);
+      window.addEventListener("load", function () {
+        sync();
+        if (window.location.hash) {
+          const target = document.getElementById(decodeURIComponent(window.location.hash.slice(1)));
+          if (target) target.scrollIntoView({ behavior: "auto", block: "start" });
+        }
+      });
+    })();
 
     (function () {
       const APP_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbzdPxP8TWSVGmanaUJr9INJslYEJ2CXSn60qrdxYnltvToOqyitlSlayfNlavkneEY0/exec";
