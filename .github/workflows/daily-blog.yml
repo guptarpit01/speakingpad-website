@@ -1,17 +1,32 @@
 # ──────────────────────────────────────────────────────────────
-# SpeakingPad — Daily Blog Article Generator
-# Runs every day at 6:00 AM IST (00:30 UTC) via GitHub Actions.
-# Generates a new article using OpenRouter, commits it, and pushes.
+# SpeakingPad — Daily Blog + LinkedIn Publisher
+#
+# Runs SIX times a day. Every step is idempotent:
+#   • the generator does nothing if today's (IST) article already exists;
+#   • the LinkedIn publisher does nothing if today's article is already in
+#     linkedin-log.json.
+# So the first run that succeeds publishes, and later runs retry anything
+# that failed (LLM outage, Make outage, or GitHub skipping a scheduled run).
 # ──────────────────────────────────────────────────────────────
 
 name: Daily Blog Post
 
 on:
   schedule:
-    # 6:00 AM IST = 00:30 UTC
+    # 06:00, 09:00, 12:00, 15:00, 18:00, 21:00 IST
     - cron: '30 0 * * *'
+    - cron: '30 3 * * *'
+    - cron: '30 6 * * *'
+    - cron: '30 9 * * *'
+    - cron: '30 12 * * *'
+    - cron: '30 15 * * *'
   workflow_dispatch:
     inputs:
+      dry_run:
+        description: 'Generate and validate an article only (no website or LinkedIn changes)'
+        required: false
+        default: false
+        type: boolean
       linkedin_only:
         description: 'Repost the latest existing article to LinkedIn (does not generate a blog)'
         required: false
@@ -30,10 +45,14 @@ concurrency:
 permissions:
   contents: write
 
+env:
+  # Normal daily mode = scheduled run, or a manual run with no option ticked.
+  DAILY_MODE: ${{ github.event_name == 'schedule' || (!inputs.dry_run && !inputs.linkedin_only && !inputs.linkedin_test) }}
+
 jobs:
   generate-blog:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -45,58 +64,70 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Test LinkedIn publisher
+      - name: Run tests
         run: python -m unittest discover -s tests -v
 
-      - name: Generate blog article
-        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.linkedin_only && !inputs.linkedin_test) }}
+      - name: Work out today's date (IST)
+        run: echo "TODAY=$(TZ=Asia/Kolkata date +%Y-%m-%d)" >> "$GITHUB_ENV"
+
+      # ── Daily mode ──────────────────────────────────────────────
+      - name: Generate today's blog article
+        if: env.DAILY_MODE == 'true'
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: python scripts/generate_blog.py
 
-      - name: Commit and push new article
-        id: publish_blog
-        if: ${{ github.event_name != 'workflow_dispatch' || (!inputs.linkedin_only && !inputs.linkedin_test) }}
-        run: |
-          git config user.name "SpeakingPad Blog Bot"
-          git config user.email "blog-bot@speakingpad.in"
-          git add posts/ blog-data.json sitemap.xml
-          # Only commit if there are changes
-          if git diff --cached --quiet; then
-            echo "No new article generated. Nothing to commit."
-            echo "article_created=false" >> "$GITHUB_OUTPUT"
-          else
-            DATE=$(date +%Y-%m-%d)
-            git commit -m "📝 New blog article — ${DATE}"
-            git push
-            echo "article_created=true" >> "$GITHUB_OUTPUT"
-          fi
+      - name: Commit and push article
+        if: env.DAILY_MODE == 'true'
+        run: bash scripts/commit_and_push.sh "📝 New blog article — ${TODAY}" posts/ blog-data.json sitemap.xml
 
-      - name: Generate LinkedIn-only test article
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.linkedin_test }}
+      - name: Post today's article to LinkedIn
+        if: env.DAILY_MODE == 'true'
+        env:
+          MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
+        run: python scripts/publish_linkedin.py --date "$TODAY" --log linkedin-log.json --skip-if-posted
+
+      - name: Record LinkedIn post
+        # Runs even if a later step failed, so a delivered post is never re-sent.
+        if: always() && env.DAILY_MODE == 'true'
+        run: bash scripts/commit_and_push.sh "💼 LinkedIn post logged — ${TODAY}" linkedin-log.json
+
+      # ── Manual options ──────────────────────────────────────────
+      - name: Dry run (generate only)
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-        run: python scripts/generate_linkedin_test.py --output "$RUNNER_TEMP/linkedin-test-payload.json"
-
-      - name: Verify LinkedIn test did not change website files
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.linkedin_test }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
+          python scripts/generate_blog.py --dry-run --output "$RUNNER_TEMP/dry-run.html"
           git diff --exit-code
-          git status --porcelain --untracked-files=all > "$RUNNER_TEMP/repository-status.txt"
-          if [ -s "$RUNNER_TEMP/repository-status.txt" ]; then
-            echo "LinkedIn-only generation unexpectedly changed repository files:"
-            sed -n '1,100p' "$RUNNER_TEMP/repository-status.txt"
-            exit 1
-          fi
 
-      - name: Publish generated article to LinkedIn
-        if: ${{ !inputs.linkedin_test && (steps.publish_blog.outputs.article_created == 'true' || (github.event_name == 'workflow_dispatch' && inputs.linkedin_only)) }}
+      - name: Repost latest article to LinkedIn
+        if: github.event_name == 'workflow_dispatch' && inputs.linkedin_only
         env:
           MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
         run: python scripts/publish_linkedin.py
 
+      - name: Generate LinkedIn-only test article
+        if: github.event_name == 'workflow_dispatch' && inputs.linkedin_test
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: python scripts/generate_linkedin_test.py --output "$RUNNER_TEMP/linkedin-test-payload.json"
+
+      - name: Verify LinkedIn test did not change website files
+        if: github.event_name == 'workflow_dispatch' && inputs.linkedin_test
+        run: |
+          git diff --exit-code
+          if [ -n "$(git status --porcelain --untracked-files=all)" ]; then
+            echo "LinkedIn-only generation unexpectedly changed repository files:"
+            git status --porcelain --untracked-files=all
+            exit 1
+          fi
+
       - name: Publish test article to LinkedIn only
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.linkedin_test }}
+        if: github.event_name == 'workflow_dispatch' && inputs.linkedin_test
         env:
           MAKE_WEBHOOK_URL: ${{ secrets.MAKE_WEBHOOK_URL }}
         run: python scripts/publish_linkedin.py --payload "$RUNNER_TEMP/linkedin-test-payload.json"

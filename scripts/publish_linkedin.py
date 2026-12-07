@@ -24,6 +24,7 @@ import urllib.request
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_BLOG_DATA = REPO_ROOT / "blog-data.json"
 DEFAULT_POSTS_DIR = REPO_ROOT / "posts"
+DEFAULT_LOG = REPO_ROOT / "linkedin-log.json"
 ARTICLE_BASE_URL = "https://speakingpad.in/posts"
 WEBSITE_URL = "https://www.speakingpad.in"
 LINKEDIN_CHARACTER_LIMIT = 3000
@@ -307,17 +308,50 @@ def deliver_payload(webhook_url: str, payload: dict, attempts: int = 3) -> tuple
     raise PublishError("Make webhook delivery failed")
 
 
+def load_log(log_path: Path) -> dict:
+    """Return {slug: record} of articles already delivered to LinkedIn."""
+    try:
+        data = json.loads(log_path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except json.JSONDecodeError as exc:
+        raise PublishError(f"LinkedIn log is invalid JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise PublishError("LinkedIn log must be a JSON object")
+    return data
+
+
+def record_posted(log_path: Path, post: dict, payload: dict) -> None:
+    """Remember a delivered article so later runs never post it twice."""
+    log = load_log(log_path)
+    log[str(post["slug"])] = {
+        "date": post.get("date", ""),
+        "title": post.get("title", ""),
+        "event_id": payload["event_id"],
+        "posted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+    }
+    tmp_path = log_path.with_suffix(".tmp")
+    tmp_path.write_text(json.dumps(log, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    tmp_path.replace(log_path)
+
+
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--date", help="Publish the latest article on this YYYY-MM-DD date")
     parser.add_argument("--blog-data", type=Path, default=DEFAULT_BLOG_DATA)
     parser.add_argument("--posts-dir", type=Path, default=DEFAULT_POSTS_DIR)
     parser.add_argument("--payload", type=Path, help="Publish a prebuilt JSON payload instead of a website article")
+    parser.add_argument("--log", type=Path, help="Record delivered articles in this JSON file")
+    parser.add_argument(
+        "--skip-if-posted",
+        action="store_true",
+        help="With --log, exit successfully without posting if the article is already in the log",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = parse_args(argv or sys.argv[1:])
+    args = parse_args(sys.argv[1:] if argv is None else argv)
     webhook_url = os.environ.get("MAKE_WEBHOOK_URL", "").strip()
     if not webhook_url:
         print("❌ MAKE_WEBHOOK_URL is not configured; LinkedIn publishing cannot run.", file=sys.stderr)
@@ -329,6 +363,9 @@ def main(argv: list[str] | None = None) -> int:
             title = payload["title"]
         else:
             post, article_text = load_article(args.blog_data, args.posts_dir, args.date)
+            if args.log and args.skip_if_posted and str(post["slug"]) in load_log(args.log):
+                print(f"✅ '{post['title']}' was already posted to LinkedIn. Nothing to do.")
+                return 0
             payload = build_payload(post, article_text)
             title = post["title"]
         print(
@@ -338,6 +375,9 @@ def main(argv: list[str] | None = None) -> int:
         status, body = deliver_payload(webhook_url, payload)
         response_summary = body[:300] if body else "empty response"
         print(f"✅ Make webhook accepted the LinkedIn post (HTTP {status}: {response_summary})")
+        if args.log and not args.payload:
+            record_posted(args.log, post, payload)
+            print(f"📝 Recorded in {args.log.name}")
         return 0
     except PublishError as exc:
         print(f"❌ LinkedIn publishing failed: {exc}", file=sys.stderr)

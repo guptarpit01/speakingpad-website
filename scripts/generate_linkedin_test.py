@@ -10,10 +10,10 @@ import re
 import sys
 
 if __package__:
-    from .generate_blog import call_llm, load_blog_data, pick_topic, slugify
+    from .generate_blog import LLMGenerationError, call_llm, load_blog_data, parse_article, pick_topic, slugify
     from .publish_linkedin import ArticleTextParser, PublishError, build_payload
 else:
-    from generate_blog import call_llm, load_blog_data, pick_topic, slugify
+    from generate_blog import LLMGenerationError, call_llm, load_blog_data, parse_article, pick_topic, slugify
     from publish_linkedin import ArticleTextParser, PublishError, build_payload
 
 
@@ -42,22 +42,14 @@ RULES:
 - End with one subtle sentence about improving through structured practice with SpeakingPad.
 - Do not say this is a test and do not refer readers to a website article.
 
-Return ONLY valid JSON with these exact keys:
-{{
-  "title": "a concise polished title",
-  "body_html": "the complete article using only <h2>, <p>, <ul>, <li>, <strong>, and <blockquote> tags"
-}}"""
-    raw = call_llm(prompt).strip()
-    if raw.startswith("```"):
-        raw = re.sub(r"^```(?:json)?\s*", "", raw)
-        raw = re.sub(r"\s*```$", "", raw)
+OUTPUT FORMAT — follow exactly. No JSON, no code fences, nothing before TITLE:
+TITLE: <a concise polished title>
+BODY:
+<the complete article using only <h2>, <p>, <ul>, <li>, <strong>, and <blockquote> tags>"""
     try:
-        article = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise PublishError(f"Could not parse the generated LinkedIn article: {exc}") from exc
-    if not isinstance(article, dict):
-        raise PublishError("Generated LinkedIn article must be a JSON object")
-    return article
+        return call_llm(prompt, validate=lambda raw: parse_article(raw, min_words=150, min_h2=1))
+    except LLMGenerationError as exc:
+        raise PublishError(f"Could not generate the LinkedIn article: {exc}") from exc
 
 
 def generate_test_payload() -> dict:
