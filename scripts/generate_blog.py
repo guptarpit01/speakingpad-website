@@ -62,7 +62,9 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
 
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "").strip() or "gemini-flash-latest"
+# Tried in order; a model that is overloaded or unavailable falls through to the next.
+GEMINI_MODELS = [m.strip() for m in (os.environ.get("GEMINI_MODELS", "") or
+                 "gemini-flash-latest,gemini-2.5-flash,gemini-flash-lite-latest,gemini-2.5-flash-lite").split(",") if m.strip()]
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
 
 RETRYABLE_HTTP_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
@@ -310,7 +312,7 @@ def model_candidates() -> list[tuple[str, str]]:
     if OPENROUTER_API_KEY:
         routes.append(("openrouter", OPENROUTER_PRIMARY_MODEL))
     if GEMINI_API_KEY:
-        routes.append(("gemini", GEMINI_MODEL))
+        routes.extend(("gemini", m) for m in GEMINI_MODELS)
     if OPENROUTER_API_KEY:
         routes.extend(("openrouter", m) for m in discover_free_models())
         routes.append(("openrouter", OPENROUTER_FALLBACK_MODEL))
